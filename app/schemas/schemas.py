@@ -24,6 +24,15 @@ class ChangePasswordRequest(BaseModel):
     new_password: str
 
 
+class ForgotPasswordCheck(BaseModel):
+    phone: str
+
+
+class ResetPasswordRequest(BaseModel):
+    phone: str
+    new_password: str
+
+
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -283,3 +292,11 @@ class InvoiceOut(BaseModel):
     note: Optional[str] = None
     created_at: datetime
     lines: list[InvoiceLineOut] = []
+
+
+class InvoiceListOut(BaseModel):
+    items: list[InvoiceOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int

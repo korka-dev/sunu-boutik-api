@@ -10,9 +10,11 @@ from app.db.session import get_db
 from app.models.models import Shop, ShopStatus, User
 from app.schemas.schemas import (
     ChangePasswordRequest,
+    ForgotPasswordCheck,
     LoginRequest,
     MeOut,
     RegisterResponse,
+    ResetPasswordRequest,
     ShopOut,
     Token,
     UserOut,
@@ -120,4 +122,34 @@ def change_password(
 
     current_user.hashed_password = hash_password(payload.new_password)
     current_user.must_change_password = False
+    db.commit()
+
+
+@router.post("/forgot-password/check")
+@limiter.limit("10/minute")
+def forgot_password_check(payload: ForgotPasswordCheck, request: Request, db: Session = Depends(get_db)):
+    phone = payload.phone.strip()
+    shop = db.query(Shop).filter(Shop.phone == phone).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Aucun compte trouvé avec ce numéro")
+    user = db.query(User).filter(User.shop_id == shop.id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=404, detail="Aucun compte trouvé avec ce numéro")
+    return {"message": "Numéro vérifié", "shop_name": shop.name}
+
+
+@router.post("/forgot-password/reset", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("10/minute")
+def forgot_password_reset(payload: ResetPasswordRequest, request: Request, db: Session = Depends(get_db)):
+    phone = payload.phone.strip()
+    if len(payload.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Le mot de passe doit contenir au moins 6 caractères")
+    shop = db.query(Shop).filter(Shop.phone == phone).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Numéro introuvable")
+    user = db.query(User).filter(User.shop_id == shop.id).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=404, detail="Numéro introuvable")
+    user.hashed_password = hash_password(payload.new_password)
+    user.must_change_password = False
     db.commit()

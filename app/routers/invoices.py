@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.models.models import Client, Invoice, InvoiceLine, Product, Shop, User
-from app.schemas.schemas import InvoiceCreate, InvoiceLineCreate, InvoiceOut, InvoiceUpdate
+from app.schemas.schemas import InvoiceCreate, InvoiceLineCreate, InvoiceListOut, InvoiceOut, InvoiceUpdate
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
 
@@ -18,18 +18,19 @@ def _generate_invoice_number(db: Session, shop_id: int) -> str:
     return f"FA{datetime.utcnow().strftime('%Y%m%d')}-{count + 1:04d}"
 
 
-@router.get("", response_model=list[InvoiceOut])
+@router.get("", response_model=InvoiceListOut)
 def list_invoices(
+    page: int = 1,
+    page_size: int = 20,
     search: str | None = None,
     date: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = (
-        db.query(Invoice)
-        .options(joinedload(Invoice.lines))
-        .filter(Invoice.shop_id == current_user.shop_id)
-    )
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 100)
+
+    query = db.query(Invoice).filter(Invoice.shop_id == current_user.shop_id)
     if search:
         query = query.filter(
             (Invoice.number.ilike(f"%{search}%")) | (Invoice.client_name.ilike(f"%{search}%"))
@@ -41,7 +42,24 @@ def list_invoices(
             raise HTTPException(status_code=400, detail="Date invalide, format attendu AAAA-MM-JJ")
         day_end = day_start + timedelta(days=1)
         query = query.filter(Invoice.created_at >= day_start, Invoice.created_at < day_end)
-    return query.order_by(Invoice.id.desc()).all()
+
+    total = query.count()
+    items = (
+        query.options(joinedload(Invoice.lines))
+        .order_by(Invoice.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+        .all()
+    )
+    total_pages = max((total + page_size - 1) // page_size, 1)
+
+    return InvoiceListOut(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
 
 
 def _apply_lines(
@@ -162,14 +180,20 @@ def update_invoice(invoice_id: int, payload: InvoiceUpdate, db: Session = Depend
 
 
 @router.get("/{invoice_id}/pdf")
-def get_invoice_pdf(invoice_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+def get_invoice_pdf(
+    invoice_id: int,
+    format: str = "ticket",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
     from pathlib import Path
 
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
     from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
-    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 
     invoice = (
         db.query(Invoice)
@@ -182,53 +206,127 @@ def get_invoice_pdf(invoice_id: int, db: Session = Depends(get_db), current_user
 
     shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
     client = db.query(Client).filter(Client.id == invoice.client_id).first() if invoice.client_id else None
+    client_label = None
+    if client:
+        client_label = client.name + (f" - {client.phone}" if client.phone else "")
+    elif invoice.client_name:
+        client_label = invoice.client_name
 
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=20 * mm, bottomMargin=20 * mm)
-    styles = getSampleStyleSheet()
-    elements = []
+    base = getSampleStyleSheet()
 
-    if shop.logo_path and Path(shop.logo_path).exists():
-        elements.append(Image(shop.logo_path, width=30 * mm, height=30 * mm, kind="proportional"))
-        elements.append(Spacer(1, 4 * mm))
+    if format == "ticket":
+        # 80mm thermal receipt format
+        W = 76 * mm
+        n_lines = len(invoice.lines)
+        H = (55 + n_lines * 8 + (6 if invoice.note else 0) + 20) * mm
+        page_size = (W, H)
+        margin = 3 * mm
 
-    elements.append(Paragraph(f"<b>{shop.name}</b>", styles["Title"]))
-    if shop.address:
-        elements.append(Paragraph(shop.address, styles["Normal"]))
-    if shop.phone:
-        elements.append(Paragraph(f"Tél: {shop.phone}", styles["Normal"]))
-    elements.append(Spacer(1, 10 * mm))
+        center = ParagraphStyle("center", parent=base["Normal"], alignment=TA_CENTER, fontSize=8, leading=10)
+        bold_center = ParagraphStyle("bold_center", parent=center, fontName="Helvetica-Bold", fontSize=9)
+        small = ParagraphStyle("small", parent=base["Normal"], fontSize=7, leading=9)
+        small_right = ParagraphStyle("small_right", parent=small, alignment=TA_RIGHT)
+        bold_small = ParagraphStyle("bold_small", parent=small, fontName="Helvetica-Bold", fontSize=8)
+        bold_right = ParagraphStyle("bold_right", parent=bold_small, alignment=TA_RIGHT)
 
-    elements.append(Paragraph(f"<b>Facture N° {invoice.number}</b>", styles["Heading2"]))
-    elements.append(Paragraph(f"Date: {invoice.created_at.strftime('%d/%m/%Y %H:%M')}", styles["Normal"]))
-    if client:
-        elements.append(Paragraph(f"Client: {client.name}" + (f" - {client.phone}" if client.phone else ""), styles["Normal"]))
-    elif invoice.client_name:
-        elements.append(Paragraph(f"Client: {invoice.client_name}", styles["Normal"]))
-    elements.append(Spacer(1, 6 * mm))
+        doc = SimpleDocTemplate(buffer, pagesize=page_size,
+                                topMargin=margin, bottomMargin=margin,
+                                leftMargin=margin, rightMargin=margin)
+        els = []
 
-    data = [["Article", "Qté", "Prix unitaire", "Total"]]
-    for line in invoice.lines:
-        data.append([line.product_name, f"{line.quantity:g}", f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
-    data.append(["", "", "Total", f"{invoice.total:,.0f} FCFA"])
+        if shop.logo_path and Path(shop.logo_path).exists():
+            els.append(Image(shop.logo_path, width=15 * mm, height=15 * mm, kind="proportional"))
+        els.append(Paragraph(f"<b>{shop.name}</b>", bold_center))
+        if shop.address:
+            els.append(Paragraph(shop.address, center))
+        if shop.phone:
+            els.append(Paragraph(f"Tél: {shop.phone}", center))
+        els.append(Paragraph("─" * 38, center))
 
-    table = Table(data, colWidths=[80 * mm, 25 * mm, 35 * mm, 35 * mm])
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2563eb")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
-        ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#f3f4f6")]),
-    ]))
-    elements.append(table)
+        els.append(Paragraph(f"<b>Facture N° {invoice.number}</b>", bold_center))
+        els.append(Paragraph(invoice.created_at.strftime("%d/%m/%Y %H:%M"), center))
+        if client_label:
+            els.append(Paragraph(f"Client: {client_label}", small))
+        els.append(Paragraph("─" * 38, center))
 
-    if invoice.note:
-        elements.append(Spacer(1, 6 * mm))
-        elements.append(Paragraph(f"Note: {invoice.note}", styles["Normal"]))
+        inner_w = W - 2 * margin
+        col1 = inner_w * 0.45
+        col2 = inner_w * 0.15
+        col3 = inner_w * 0.20
+        col4 = inner_w * 0.20
 
-    doc.build(elements)
+        data = [["Article", "Qté", "PU", "Total"]]
+        for line in invoice.lines:
+            data.append([line.product_name, f"{line.quantity:g}", f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
+        data.append(["", "", "TOTAL", f"{invoice.total:,.0f} F"])
+
+        tbl = Table(data, colWidths=[col1, col2, col3, col4])
+        tbl.setStyle(TableStyle([
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 7),
+            ("LEADING", (0, 0), (-1, -1), 9),
+            ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+            ("LINEABOVE", (0, 0), (-1, 0), 0.5, colors.black),
+            ("LINEBELOW", (0, 0), (-1, 0), 0.5, colors.black),
+            ("LINEABOVE", (0, -1), (-1, -1), 0.5, colors.black),
+            ("TOPPADDING", (0, 0), (-1, -1), 1),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+        ]))
+        els.append(tbl)
+
+        if invoice.note:
+            els.append(Paragraph("─" * 38, center))
+            els.append(Paragraph(invoice.note, small))
+
+        els.append(Paragraph("─" * 38, center))
+        els.append(Paragraph("Merci pour votre achat !", center))
+
+    else:
+        # A4 format (original)
+        doc = SimpleDocTemplate(buffer, pagesize=A4, topMargin=20 * mm, bottomMargin=20 * mm)
+        els = []
+
+        if shop.logo_path and Path(shop.logo_path).exists():
+            els.append(Image(shop.logo_path, width=30 * mm, height=30 * mm, kind="proportional"))
+            els.append(Spacer(1, 4 * mm))
+
+        els.append(Paragraph(f"<b>{shop.name}</b>", base["Title"]))
+        if shop.address:
+            els.append(Paragraph(shop.address, base["Normal"]))
+        if shop.phone:
+            els.append(Paragraph(f"Tél: {shop.phone}", base["Normal"]))
+        els.append(Spacer(1, 10 * mm))
+
+        els.append(Paragraph(f"<b>Facture N° {invoice.number}</b>", base["Heading2"]))
+        els.append(Paragraph(f"Date: {invoice.created_at.strftime('%d/%m/%Y %H:%M')}", base["Normal"]))
+        if client_label:
+            els.append(Paragraph(f"Client: {client_label}", base["Normal"]))
+        els.append(Spacer(1, 6 * mm))
+
+        data = [["Article", "Qté", "Prix unitaire", "Total"]]
+        for line in invoice.lines:
+            data.append([line.product_name, f"{line.quantity:g}", f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
+        data.append(["", "", "Total", f"{invoice.total:,.0f} FCFA"])
+
+        tbl = Table(data, colWidths=[80 * mm, 25 * mm, 35 * mm, 35 * mm])
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2563eb")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTNAME", (0, -1), (-1, -1), "Helvetica-Bold"),
+            ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#f3f4f6")]),
+        ]))
+        els.append(tbl)
+
+        if invoice.note:
+            els.append(Spacer(1, 6 * mm))
+            els.append(Paragraph(f"Note: {invoice.note}", base["Normal"]))
+
+    doc.build(els)
     buffer.seek(0)
     return StreamingResponse(
         buffer,
