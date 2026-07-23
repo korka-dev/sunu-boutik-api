@@ -242,6 +242,8 @@ def get_invoice_pdf(
             els.append(Paragraph(shop.address, center))
         if shop.phone:
             els.append(Paragraph(f"Tél: {shop.phone}", center))
+        if shop.ninea:
+            els.append(Paragraph(f"NINEA: {shop.ninea}", center))
         els.append(Paragraph("─" * 38, center))
 
         els.append(Paragraph(f"<b>Facture N° {invoice.number}</b>", bold_center))
@@ -251,14 +253,14 @@ def get_invoice_pdf(
         els.append(Paragraph("─" * 38, center))
 
         inner_w = W - 2 * margin
-        col1 = inner_w * 0.45
-        col2 = inner_w * 0.15
+        col1 = inner_w * 0.15
+        col2 = inner_w * 0.45
         col3 = inner_w * 0.20
         col4 = inner_w * 0.20
 
-        data = [["Article", "Qté", "PU", "Total"]]
+        data = [["Qté", "Article", "Prix U", "Prix T"]]
         for line in invoice.lines:
-            data.append([line.product_name, f"{line.quantity:g}", f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
+            data.append([f"{line.quantity:g}", line.product_name, f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
         data.append(["", "", "TOTAL", f"{invoice.total:,.0f} F"])
 
         tbl = Table(data, colWidths=[col1, col2, col3, col4])
@@ -297,6 +299,8 @@ def get_invoice_pdf(
             els.append(Paragraph(shop.address, base["Normal"]))
         if shop.phone:
             els.append(Paragraph(f"Tél: {shop.phone}", base["Normal"]))
+        if shop.ninea:
+            els.append(Paragraph(f"NINEA: {shop.ninea}", base["Normal"]))
         els.append(Spacer(1, 10 * mm))
 
         els.append(Paragraph(f"<b>Facture N° {invoice.number}</b>", base["Heading2"]))
@@ -305,12 +309,12 @@ def get_invoice_pdf(
             els.append(Paragraph(f"Client: {client_label}", base["Normal"]))
         els.append(Spacer(1, 6 * mm))
 
-        data = [["Article", "Qté", "Prix unitaire", "Total"]]
+        data = [["Qté", "Article", "Prix U", "Prix T"]]
         for line in invoice.lines:
-            data.append([line.product_name, f"{line.quantity:g}", f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
+            data.append([f"{line.quantity:g}", line.product_name, f"{line.unit_price:,.0f}", f"{line.line_total:,.0f}"])
         data.append(["", "", "Total", f"{invoice.total:,.0f} FCFA"])
 
-        tbl = Table(data, colWidths=[80 * mm, 25 * mm, 35 * mm, 35 * mm])
+        tbl = Table(data, colWidths=[20 * mm, 90 * mm, 35 * mm, 30 * mm])
         tbl.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2563eb")),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),

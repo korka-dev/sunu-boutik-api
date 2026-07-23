@@ -31,6 +31,7 @@ async def register(
     shop_name: str = Form(...),
     shop_address: str | None = Form(None),
     shop_phone: str | None = Form(None),
+    shop_ninea: str | None = Form(None),
     full_name: str = Form(...),
     email: str = Form(...),
     logo: UploadFile | None = File(None),
@@ -44,6 +45,7 @@ async def register(
         name=shop_name,
         address=shop_address,
         phone=shop_phone,
+        ninea=shop_ninea or None,
         status=ShopStatus.PENDING,
     )
     db.add(shop)

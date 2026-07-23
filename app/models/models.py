@@ -28,6 +28,7 @@ class Shop(Base):
     name = Column(String(150), nullable=False)
     address = Column(String(255), nullable=True)
     phone = Column(String(50), nullable=True)
+    ninea = Column(String(50), nullable=True)
     status = Column(Enum(ShopStatus), default=ShopStatus.PENDING, nullable=False)
     logo_path = Column(String(500), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
