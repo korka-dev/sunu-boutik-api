@@ -240,8 +240,9 @@ def get_invoice_pdf(
         els.append(Paragraph(f"<b>{shop.name}</b>", bold_center))
         if shop.address:
             els.append(Paragraph(shop.address, center))
-        if shop.phone:
-            els.append(Paragraph(f"Tél: {shop.phone}", center))
+        phones = " - ".join(p for p in [shop.phone, shop.phone2, shop.phone3] if p)
+        if phones:
+            els.append(Paragraph(f"Tél: {phones}", center))
         if shop.ninea:
             els.append(Paragraph(f"NINEA: {shop.ninea}", center))
         els.append(HRFlowable(width="100%", thickness=0.5, color=colors.black, spaceAfter=2, spaceBefore=2))
@@ -298,8 +299,9 @@ def get_invoice_pdf(
         els.append(Paragraph(f"<b>{shop.name}</b>", base["Title"]))
         if shop.address:
             els.append(Paragraph(shop.address, base["Normal"]))
-        if shop.phone:
-            els.append(Paragraph(f"Tél: {shop.phone}", base["Normal"]))
+        phones = " - ".join(p for p in [shop.phone, shop.phone2, shop.phone3] if p)
+        if phones:
+            els.append(Paragraph(f"Tél: {phones}", base["Normal"]))
         if shop.ninea:
             els.append(Paragraph(f"NINEA: {shop.ninea}", base["Normal"]))
         els.append(Spacer(1, 10 * mm))
