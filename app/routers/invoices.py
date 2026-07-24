@@ -179,6 +179,178 @@ def update_invoice(invoice_id: int, payload: InvoiceUpdate, db: Session = Depend
     return invoice
 
 
+@router.get("/export")
+def export_invoices(
+    date_from: str | None = None,
+    date_to: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
+    now = datetime.utcnow()
+    if date_from:
+        try:
+            start = datetime.strptime(date_from, "%Y-%m-%d")
+        except ValueError:
+            raise HTTPException(400, "Format date_from invalide (AAAA-MM-JJ)")
+    else:
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    if date_to:
+        try:
+            end = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
+        except ValueError:
+            raise HTTPException(400, "Format date_to invalide (AAAA-MM-JJ)")
+    else:
+        if now.month == 12:
+            end = now.replace(year=now.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+        else:
+            end = now.replace(month=now.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0)
+
+    invoices = (
+        db.query(Invoice)
+        .options(joinedload(Invoice.lines))
+        .filter(Invoice.shop_id == current_user.shop_id, Invoice.created_at >= start, Invoice.created_at < end)
+        .order_by(Invoice.created_at.asc())
+        .all()
+    )
+
+    shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
+
+    wb = openpyxl.Workbook()
+
+    # ── Feuille 1 : Récapitulatif ──────────────────────────────────────────
+    ws1 = wb.active
+    ws1.title = "Récapitulatif"
+
+    header_fill = PatternFill("solid", fgColor="2563EB")
+    header_font = Font(bold=True, color="FFFFFF", size=11)
+    total_font = Font(bold=True, size=11)
+    thin = Side(style="thin", color="D1D5DB")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    center = Alignment(horizontal="center", vertical="center")
+
+    # Titre
+    ws1.merge_cells("A1:F1")
+    ws1["A1"] = f"Factures — {shop.name if shop else ''}"
+    ws1["A1"].font = Font(bold=True, size=13)
+    ws1["A1"].alignment = center
+
+    ws1.merge_cells("A2:F2")
+    period = f"Période : {start.strftime('%d/%m/%Y')} → {(end - timedelta(days=1)).strftime('%d/%m/%Y')}"
+    ws1["A2"] = period
+    ws1["A2"].alignment = center
+    ws1["A2"].font = Font(size=10, color="6B7280")
+
+    headers = ["N° Facture", "Date", "Client", "Nb Articles", "Total (FCFA)"]
+    col_widths = [22, 18, 28, 14, 18]
+    for ci, (h, w) in enumerate(zip(headers, col_widths), start=1):
+        cell = ws1.cell(row=4, column=ci, value=h)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = center
+        cell.border = border
+        ws1.column_dimensions[get_column_letter(ci)].width = w
+
+    ws1.row_dimensions[4].height = 22
+
+    for ri, inv in enumerate(invoices, start=5):
+        client_label = ""
+        if inv.client_id:
+            c = db.query(Client).filter(Client.id == inv.client_id).first()
+            client_label = c.name if c else ""
+        elif inv.client_name:
+            client_label = inv.client_name
+
+        row = [
+            inv.number,
+            inv.created_at.strftime("%d/%m/%Y %H:%M"),
+            client_label,
+            sum(l.quantity for l in inv.lines),
+            inv.total,
+        ]
+        for ci, val in enumerate(row, start=1):
+            cell = ws1.cell(row=ri, column=ci, value=val)
+            cell.border = border
+            if ci == 5:
+                cell.number_format = "#,##0"
+                cell.alignment = Alignment(horizontal="right")
+            elif ci == 4:
+                cell.alignment = center
+        if ri % 2 == 0:
+            for ci in range(1, 6):
+                ws1.cell(row=ri, column=ci).fill = PatternFill("solid", fgColor="F9FAFB")
+
+    # Ligne total
+    total_row = len(invoices) + 5
+    ws1.cell(row=total_row, column=4, value="TOTAL").font = total_font
+    ws1.cell(row=total_row, column=4).alignment = Alignment(horizontal="right")
+    total_val = ws1.cell(row=total_row, column=5, value=sum(i.total for i in invoices))
+    total_val.font = total_font
+    total_val.number_format = "#,##0"
+    total_val.alignment = Alignment(horizontal="right")
+    for ci in range(1, 6):
+        ws1.cell(row=total_row, column=ci).border = border
+        ws1.cell(row=total_row, column=ci).fill = PatternFill("solid", fgColor="EFF6FF")
+
+    # ── Feuille 2 : Détail des lignes ──────────────────────────────────────
+    ws2 = wb.create_sheet("Détail lignes")
+    headers2 = ["N° Facture", "Date", "Client", "Article", "Qté", "Prix U", "Prix T"]
+    widths2 = [22, 18, 24, 30, 10, 15, 15]
+    for ci, (h, w) in enumerate(zip(headers2, widths2), start=1):
+        cell = ws2.cell(row=1, column=ci, value=h)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = center
+        cell.border = border
+        ws2.column_dimensions[get_column_letter(ci)].width = w
+
+    ri2 = 2
+    for inv in invoices:
+        client_label = ""
+        if inv.client_id:
+            c = db.query(Client).filter(Client.id == inv.client_id).first()
+            client_label = c.name if c else ""
+        elif inv.client_name:
+            client_label = inv.client_name
+        for line in inv.lines:
+            row2 = [
+                inv.number,
+                inv.created_at.strftime("%d/%m/%Y %H:%M"),
+                client_label,
+                line.product_name,
+                line.quantity,
+                line.unit_price,
+                line.line_total,
+            ]
+            for ci, val in enumerate(row2, start=1):
+                cell = ws2.cell(row=ri2, column=ci, value=val)
+                cell.border = border
+                if ci >= 5:
+                    cell.number_format = "#,##0.##"
+                    cell.alignment = Alignment(horizontal="right")
+            if ri2 % 2 == 0:
+                for ci in range(1, 8):
+                    ws2.cell(row=ri2, column=ci).fill = PatternFill("solid", fgColor="F9FAFB")
+            ri2 += 1
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+
+    period_str = f"{start.strftime('%Y-%m-%d')}_{(end - timedelta(days=1)).strftime('%Y-%m-%d')}"
+    filename = f"EIP_factures_{period_str}.xlsx"
+
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
 @router.get("/{invoice_id}/pdf")
 def get_invoice_pdf(
     invoice_id: int,
