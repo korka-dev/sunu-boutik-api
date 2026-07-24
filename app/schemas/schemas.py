@@ -60,7 +60,21 @@ class ShopOut(BaseModel):
     name: str
     address: Optional[str] = None
     phone: Optional[str] = None
+    phone2: Optional[str] = None
+    phone3: Optional[str] = None
+    ninea: Optional[str] = None
+    rc: Optional[str] = None
     status: str
+
+
+class ShopUpdate(BaseModel):
+    name: Optional[str] = None
+    address: Optional[str] = None
+    phone: Optional[str] = None
+    phone2: Optional[str] = None
+    phone3: Optional[str] = None
+    ninea: Optional[str] = None
+    rc: Optional[str] = None
 
 
 class MeOut(BaseModel):

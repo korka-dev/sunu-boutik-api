@@ -16,6 +16,7 @@ from app.schemas.schemas import (
     RegisterResponse,
     ResetPasswordRequest,
     ShopOut,
+    ShopUpdate,
     Token,
     UserOut,
 )
@@ -31,7 +32,10 @@ async def register(
     shop_name: str = Form(...),
     shop_address: str | None = Form(None),
     shop_phone: str | None = Form(None),
+    shop_phone2: str | None = Form(None),
+    shop_phone3: str | None = Form(None),
     shop_ninea: str | None = Form(None),
+    shop_rc: str | None = Form(None),
     full_name: str = Form(...),
     email: str = Form(...),
     logo: UploadFile | None = File(None),
@@ -44,8 +48,11 @@ async def register(
     shop = Shop(
         name=shop_name,
         address=shop_address,
-        phone=shop_phone,
+        phone=shop_phone or None,
+        phone2=shop_phone2 or None,
+        phone3=shop_phone3 or None,
         ninea=shop_ninea or None,
+        rc=shop_rc or None,
         status=ShopStatus.PENDING,
     )
     db.add(shop)
@@ -125,6 +132,22 @@ def change_password(
     current_user.hashed_password = hash_password(payload.new_password)
     current_user.must_change_password = False
     db.commit()
+
+
+@router.patch("/shop", response_model=ShopOut)
+def update_shop(
+    payload: ShopUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    shop = db.query(Shop).filter(Shop.id == current_user.shop_id).first()
+    if not shop:
+        raise HTTPException(status_code=404, detail="Boutique introuvable")
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(shop, field, value or None)
+    db.commit()
+    db.refresh(shop)
+    return shop
 
 
 @router.post("/forgot-password/check")
