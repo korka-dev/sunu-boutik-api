@@ -191,7 +191,7 @@ def get_invoice_pdf(
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.units import mm
-    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, HRFlowable
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib.enums import TA_CENTER, TA_RIGHT
 
@@ -244,13 +244,13 @@ def get_invoice_pdf(
             els.append(Paragraph(f"Tél: {shop.phone}", center))
         if shop.ninea:
             els.append(Paragraph(f"NINEA: {shop.ninea}", center))
-        els.append(Paragraph("─" * 38, center))
+        els.append(HRFlowable(width="100%", thickness=0.5, color=colors.black, spaceAfter=2, spaceBefore=2))
 
         els.append(Paragraph(f"<b>Facture N° {invoice.number}</b>", bold_center))
         els.append(Paragraph(invoice.created_at.strftime("%d/%m/%Y %H:%M"), center))
         if client_label:
             els.append(Paragraph(f"Client: {client_label}", small))
-        els.append(Paragraph("─" * 38, center))
+        els.append(HRFlowable(width="100%", thickness=0.5, color=colors.black, spaceAfter=2, spaceBefore=2))
 
         inner_w = W - 2 * margin
         col1 = inner_w * 0.15
@@ -280,10 +280,10 @@ def get_invoice_pdf(
         els.append(tbl)
 
         if invoice.note:
-            els.append(Paragraph("─" * 38, center))
+            els.append(HRFlowable(width="100%", thickness=0.5, color=colors.black, spaceAfter=2, spaceBefore=2))
             els.append(Paragraph(invoice.note, small))
 
-        els.append(Paragraph("─" * 38, center))
+        els.append(HRFlowable(width="100%", thickness=0.5, color=colors.black, spaceAfter=2, spaceBefore=2))
         els.append(Paragraph("Merci pour votre achat !", center))
 
     else:
