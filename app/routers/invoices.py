@@ -184,7 +184,11 @@ def export_invoices_zip(
         client = db.query(Client).filter(Client.id == inv.client_id).first() if inv.client_id else None
         client_label = None
         if client:
-            client_label = client.name + (f" - {client.phone}" if client.phone else "")
+            client_label = client.name
+            if client.phone:
+                client_label += f" - {client.phone}"
+            if client.address:
+                client_label += f" - {client.address}"
         elif inv.client_name:
             client_label = inv.client_name
 
@@ -347,7 +351,11 @@ def get_invoice_pdf(
     client = db.query(Client).filter(Client.id == invoice.client_id).first() if invoice.client_id else None
     client_label = None
     if client:
-        client_label = client.name + (f" - {client.phone}" if client.phone else "")
+        client_label = client.name
+        if client.phone:
+            client_label += f" - {client.phone}"
+        if client.address:
+            client_label += f" - {client.address}"
     elif invoice.client_name:
         client_label = invoice.client_name
 
