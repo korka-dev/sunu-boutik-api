@@ -2,7 +2,8 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
-    Column, Integer, String, Float, ForeignKey, DateTime, Enum, Text, Boolean
+    Column, Integer, String, Float, ForeignKey, DateTime, Enum, Text, Boolean,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 
@@ -92,6 +93,9 @@ class Product(Base):
 
 class Client(Base):
     __tablename__ = "clients"
+    __table_args__ = (
+        UniqueConstraint("shop_id", "phone", name="uq_clients_shop_phone"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)

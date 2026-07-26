@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
@@ -43,6 +44,22 @@ def list_clients(
     )
 
 
+def _ensure_phone_available(
+    phone: str | None, db: Session, current_user: User, exclude_client_id: int | None = None
+) -> None:
+    if not phone:
+        return
+    query = db.query(Client).filter(
+        Client.shop_id == current_user.shop_id, Client.phone == phone
+    )
+    if exclude_client_id is not None:
+        query = query.filter(Client.id != exclude_client_id)
+    if query.first():
+        raise HTTPException(
+            status_code=400, detail="Un client avec ce numéro de téléphone existe déjà"
+        )
+
+
 @router.post("", response_model=ClientOut, status_code=201)
 def create_client(payload: ClientCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     name = payload.name.strip()
@@ -50,9 +67,16 @@ def create_client(payload: ClientCreate, db: Session = Depends(get_db), current_
         raise HTTPException(status_code=400, detail="Le nom du client est requis")
     data = payload.model_dump()
     data["name"] = name
+    _ensure_phone_available(data.get("phone"), db, current_user)
     client = Client(shop_id=current_user.shop_id, **data)
     db.add(client)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=400, detail="Un client avec ce numéro de téléphone existe déjà"
+        )
     db.refresh(client)
     return client
 
@@ -77,9 +101,17 @@ def update_client(client_id: int, payload: ClientUpdate, db: Session = Depends(g
         data["name"] = (data["name"] or "").strip()
         if not data["name"]:
             raise HTTPException(status_code=400, detail="Le nom du client est requis")
+    if "phone" in data:
+        _ensure_phone_available(data["phone"], db, current_user, exclude_client_id=client.id)
     for field, value in data.items():
         setattr(client, field, value)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=400, detail="Un client avec ce numéro de téléphone existe déjà"
+        )
     db.refresh(client)
     return client
 
