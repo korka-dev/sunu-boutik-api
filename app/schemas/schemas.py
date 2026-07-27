@@ -158,6 +158,12 @@ class CategoryListOut(BaseModel):
 
 # ---------- Products ----------
 
+def _normalize_product_name(name: Optional[str]) -> Optional[str]:
+    if name is None:
+        return None
+    return name.strip().upper()
+
+
 class ProductCreate(BaseModel):
     name: str
     category_id: int
@@ -166,6 +172,11 @@ class ProductCreate(BaseModel):
     quantity: float = Field(default=0, ge=0)
     unit: str = "unite"
     pack_size: float = Field(default=1, ge=1)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, v: str) -> str:
+        return _normalize_product_name(v) or ""
 
 
 class ProductUpdate(BaseModel):
@@ -176,6 +187,11 @@ class ProductUpdate(BaseModel):
     quantity: Optional[float] = Field(default=None, ge=0)
     unit: Optional[str] = None
     pack_size: Optional[float] = Field(default=None, ge=1)
+
+    @field_validator("name")
+    @classmethod
+    def normalize_name(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_product_name(v)
 
 
 class ProductOut(BaseModel):

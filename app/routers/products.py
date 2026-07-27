@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.models.models import Category, Product, User
+from app.models.models import Category, InvoiceLine, Product, User
 from app.schemas.schemas import ProductCreate, ProductListOut, ProductOut, ProductStatsOut, ProductUpdate
 
 router = APIRouter(prefix="/products", tags=["products"])
@@ -29,6 +29,17 @@ def _check_owned_category(category_id: int, db: Session, current_user: User) -> 
     category = db.query(Category).filter(Category.id == category_id, Category.shop_id == current_user.shop_id).first()
     if not category:
         raise HTTPException(status_code=404, detail="Catégorie introuvable")
+
+
+def _ensure_unique_name(name: str, db: Session, current_user: User, exclude_id: int | None = None) -> None:
+    query = db.query(Product).filter(Product.shop_id == current_user.shop_id, Product.name == name)
+    if exclude_id is not None:
+        query = query.filter(Product.id != exclude_id)
+    if query.first():
+        raise HTTPException(
+            status_code=409,
+            detail="Un article portant ce nom existe déjà dans cette boutique.",
+        )
 
 
 @router.get("", response_model=ProductListOut)
@@ -99,12 +110,12 @@ def product_stats(db: Session = Depends(get_db), current_user: User = Depends(ge
 
 @router.post("", response_model=ProductOut, status_code=201)
 def create_product(payload: ProductCreate, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    name = payload.name.strip()
+    name = payload.name
     if not name:
         raise HTTPException(status_code=400, detail="Le nom de l'article est requis")
     _check_owned_category(payload.category_id, db, current_user)
+    _ensure_unique_name(name, db, current_user)
     data = payload.model_dump()
-    data["name"] = name
     product = Product(shop_id=current_user.shop_id, **data)
     db.add(product)
     db.commit()
@@ -134,9 +145,9 @@ def update_product(product_id: int, payload: ProductUpdate, db: Session = Depend
     product = _get_owned_product(product_id, db, current_user)
     data = payload.model_dump(exclude_unset=True)
     if "name" in data:
-        data["name"] = (data["name"] or "").strip()
         if not data["name"]:
             raise HTTPException(status_code=400, detail="Le nom de l'article est requis")
+        _ensure_unique_name(data["name"], db, current_user, exclude_id=product.id)
     if "category_id" in data:
         _check_owned_category(data["category_id"], db, current_user)
     for field, value in data.items():
@@ -149,5 +160,8 @@ def update_product(product_id: int, payload: ProductUpdate, db: Session = Depend
 @router.delete("/{product_id}", status_code=204)
 def delete_product(product_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     product = _get_owned_product(product_id, db, current_user)
+    has_invoice_lines = db.query(InvoiceLine).filter(InvoiceLine.product_id == product_id).first()
+    if has_invoice_lines:
+        raise HTTPException(status_code=400, detail="Impossible de supprimer : cet article est déjà utilisé dans une ou plusieurs factures")
     db.delete(product)
     db.commit()
