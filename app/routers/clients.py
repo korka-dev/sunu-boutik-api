@@ -4,10 +4,23 @@ from sqlalchemy.orm import Session
 
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.models.models import Client, User
+from app.models.models import Client, Invoice, User
 from app.schemas.schemas import ClientCreate, ClientListOut, ClientOut, ClientUpdate
 
 router = APIRouter(prefix="/clients", tags=["clients"])
+
+
+def _ensure_unique_phone(phone: str | None, db: Session, current_user: User, exclude_id: int | None = None) -> None:
+    if not phone:
+        return
+    query = db.query(Client).filter(Client.shop_id == current_user.shop_id, Client.phone == phone)
+    if exclude_id is not None:
+        query = query.filter(Client.id != exclude_id)
+    if query.first():
+        raise HTTPException(
+            status_code=409,
+            detail="Un client avec ce numéro de téléphone existe déjà dans cette boutique.",
+        )
 
 
 @router.get("", response_model=ClientListOut)
@@ -65,6 +78,7 @@ def create_client(payload: ClientCreate, db: Session = Depends(get_db), current_
     name = payload.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="Le nom du client est requis")
+    _ensure_unique_phone(payload.phone, db, current_user)
     data = payload.model_dump()
     data["name"] = name
     _ensure_phone_available(data.get("phone"), db, current_user)
@@ -119,5 +133,11 @@ def update_client(client_id: int, payload: ClientUpdate, db: Session = Depends(g
 @router.delete("/{client_id}", status_code=204)
 def delete_client(client_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     client = _get_owned_client(client_id, db, current_user)
+    has_invoices = db.query(Invoice).filter(Invoice.client_id == client_id).first()
+    if has_invoices:
+        raise HTTPException(
+            status_code=409,
+            detail="Impossible de supprimer ce client car il est utilisé dans une ou plusieurs factures.",
+        )
     db.delete(client)
     db.commit()

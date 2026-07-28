@@ -176,7 +176,7 @@ class ProductCreate(BaseModel):
     @field_validator("name")
     @classmethod
     def normalize_name(cls, v: str) -> str:
-        return _normalize_product_name(v)
+        return _normalize_product_name(v) or ""
 
 
 class ProductUpdate(BaseModel):
