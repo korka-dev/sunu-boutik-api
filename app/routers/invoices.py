@@ -3,11 +3,12 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.models.models import Client, Invoice, InvoiceLine, Product, Shop, User
+from app.models.models import AMOUNT_EPSILON, Client, Invoice, InvoiceLine, InvoiceStatus, Product, Shop, User
 from app.schemas.schemas import InvoiceCreate, InvoiceLineCreate, InvoiceListOut, InvoiceOut, InvoiceUpdate
 
 router = APIRouter(prefix="/invoices", tags=["invoices"])
@@ -18,12 +19,26 @@ def _generate_invoice_number(db: Session, shop_id: int) -> str:
     return f"FA{datetime.utcnow().strftime('%Y%m%d')}-{count + 1:04d}"
 
 
+def _lock_shop_for_numbering(db: Session, shop_id: int) -> None:
+    """Verrouille la ligne shop le temps de générer+insérer le numéro de facture.
+
+    Deux créations de facture simultanées se sérialisent ainsi sur cette ligne :
+    la seconde attend que la transaction de la première se termine (commit ou
+    rollback) avant de recompter les factures existantes, ce qui élimine la race
+    condition du COUNT()+1 (double clic, deux onglets, etc.). La contrainte
+    UNIQUE(shop_id, number) en base reste le filet de sécurité ultime, voir
+    `create_invoice` ci-dessous.
+    """
+    db.query(Shop).filter(Shop.id == shop_id).with_for_update().first()
+
+
 @router.get("", response_model=InvoiceListOut)
 def list_invoices(
     page: int = 1,
     page_size: int = 20,
     search: str | None = None,
     date: str | None = None,
+    status_filter: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -35,6 +50,22 @@ def list_invoices(
         query = query.filter(
             (Invoice.number.ilike(f"%{search}%")) | (Invoice.client_name.ilike(f"%{search}%"))
         )
+    if status_filter:
+        try:
+            status_enum = InvoiceStatus(status_filter)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Statut invalide")
+        # Reproduit exactement la logique de Invoice.status (propriété Python non
+        # stockée en base) pour que le filtre reste toujours cohérent avec elle.
+        if status_enum == InvoiceStatus.UNPAID:
+            query = query.filter(Invoice.amount_paid <= AMOUNT_EPSILON)
+        elif status_enum == InvoiceStatus.PAID:
+            query = query.filter(Invoice.amount_paid >= Invoice.total - AMOUNT_EPSILON)
+        else:
+            query = query.filter(
+                Invoice.amount_paid > AMOUNT_EPSILON,
+                Invoice.amount_paid < Invoice.total - AMOUNT_EPSILON,
+            )
     if date:
         try:
             day_start = datetime.strptime(date, "%Y-%m-%d")
@@ -71,7 +102,10 @@ def _apply_lines(
 ) -> None:
     if revert_existing:
         for old_line in list(invoice.lines):
-            product = db.query(Product).filter(Product.id == old_line.product_id).first()
+            # FOR UPDATE : verrouille la ligne produit le temps de créditer son
+            # stock, pour rester cohérent avec le verrou posé lors du
+            # décrément ci-dessous et éviter tout lost update concurrent.
+            product = db.query(Product).filter(Product.id == old_line.product_id).with_for_update().first()
             if product:
                 product.quantity += old_line.quantity
             db.delete(old_line)
@@ -79,7 +113,16 @@ def _apply_lines(
 
     total = 0.0
     for line in lines_payload:
-        product = db.query(Product).filter(Product.id == line.product_id, Product.shop_id == current_user.shop_id).first()
+        # FOR UPDATE : bloque toute autre transaction qui tenterait de lire/
+        # décrémenter ce même produit tant que celle-ci n'est pas commitée,
+        # pour empêcher la survente en cas de factures concurrentes sur le
+        # même article (double clic, deux onglets, etc.).
+        product = (
+            db.query(Product)
+            .filter(Product.id == line.product_id, Product.shop_id == current_user.shop_id)
+            .with_for_update()
+            .first()
+        )
         if not product:
             raise HTTPException(status_code=404, detail=f"Article {line.product_id} introuvable")
         if line.quantity <= 0:
@@ -116,6 +159,8 @@ def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db), curren
 
     client_name = (payload.client_name or "").strip() or None
 
+    _lock_shop_for_numbering(db, current_user.shop_id)
+
     invoice = Invoice(
         shop_id=current_user.shop_id,
         client_id=payload.client_id,
@@ -125,7 +170,14 @@ def create_invoice(payload: InvoiceCreate, db: Session = Depends(get_db), curren
         total=0,
     )
     db.add(invoice)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Conflit lors de la génération du numéro de facture, veuillez réessayer",
+        )
 
     _apply_lines(invoice, payload.lines, db, current_user)
 
@@ -298,6 +350,13 @@ def update_invoice(invoice_id: int, payload: InvoiceUpdate, db: Session = Depend
     )
     if not invoice:
         raise HTTPException(status_code=404, detail="Facture introuvable")
+
+    if invoice.amount_paid > AMOUNT_EPSILON:
+        raise HTTPException(
+            status_code=400,
+            detail="Impossible de modifier une facture ayant déjà reçu un paiement. "
+            "Annulez d'abord le ou les paiements associés.",
+        )
 
     if not payload.lines:
         raise HTTPException(status_code=400, detail="La facture doit contenir au moins un article")

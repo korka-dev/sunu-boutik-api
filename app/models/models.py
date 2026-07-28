@@ -3,11 +3,15 @@ from datetime import datetime
 
 from sqlalchemy import (
     Column, Integer, String, Float, ForeignKey, DateTime, Enum, Text, Boolean,
-    UniqueConstraint,
+    CheckConstraint, Index, UniqueConstraint, text
 )
 from sqlalchemy.orm import relationship
 
 from app.db.session import Base
+
+# Tolérance utilisée pour comparer des montants Float (évite qu'une erreur
+# d'arrondi flottant laisse une facture indéfiniment "partielle").
+AMOUNT_EPSILON = 0.01
 
 
 class UserRole(str, enum.Enum):
@@ -20,6 +24,12 @@ class ShopStatus(str, enum.Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+
+
+class InvoiceStatus(str, enum.Enum):
+    UNPAID = "unpaid"
+    PARTIAL = "partial"
+    PAID = "paid"
 
 
 class Shop(Base):
@@ -43,6 +53,7 @@ class Shop(Base):
     products = relationship("Product", back_populates="shop", cascade="all, delete-orphan")
     clients = relationship("Client", back_populates="shop", cascade="all, delete-orphan")
     invoices = relationship("Invoice", back_populates="shop", cascade="all, delete-orphan")
+    payments = relationship("Payment", back_populates="shop", cascade="all, delete-orphan")
 
 
 class User(Base):
@@ -109,6 +120,23 @@ class Client(Base):
 
 class Invoice(Base):
     __tablename__ = "invoices"
+    __table_args__ = (
+        CheckConstraint("amount_paid >= 0", name="ck_invoices_amount_paid_non_negative"),
+        # Tolérance flottante alignée sur AMOUNT_EPSILON : empêche qu'une facture
+        # se retrouve avec un montant payé supérieur au total, y compris en cas
+        # de bug applicatif (dernier filet de sécurité, la vraie protection contre
+        # les accès concurrents est le verrou FOR UPDATE posé dans payments.py).
+        CheckConstraint("amount_paid <= total + 0.01", name="ck_invoices_amount_paid_lte_total"),
+        # Les stats de caisse journalières filtrent toujours par (shop_id, created_at)
+        # (voir app/routers/caisse.py et list_invoices) : un index composite sert ces
+        # deux prédicats en un seul scan, plutôt que de combiner deux index simples.
+        Index("ix_invoices_shop_id_created_at", "shop_id", "created_at"),
+        # Filet de sécurité contre les doublons de numéro de facture : le vrai
+        # verrou anti-race-condition est le FOR UPDATE posé sur la ligne shop
+        # dans invoices.py (_lock_shop_for_numbering), cette contrainte garantit
+        # qu'aucun doublon ne peut être committé même si ce verrou est contourné.
+        UniqueConstraint("shop_id", "number", name="uq_invoices_shop_id_number"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
@@ -116,12 +144,35 @@ class Invoice(Base):
     client_name = Column(String(150), nullable=True)
     number = Column(String(50), nullable=False)
     total = Column(Float, nullable=False, default=0)
+    # Dénormalisé et mis à jour transactionnellement à chaque paiement créé/annulé
+    # (même logique que `total`, recalculé dans _apply_lines). Le statut de la
+    # facture n'est jamais stocké : il est dérivé de amount_paid via la propriété
+    # `status` ci-dessous, pour garantir qu'il ne peut pas diverger du montant payé.
+    amount_paid = Column(Float, nullable=False, default=0, server_default="0")
     note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     shop = relationship("Shop", back_populates="invoices")
     client = relationship("Client")
     lines = relationship("InvoiceLine", back_populates="invoice", cascade="all, delete-orphan")
+    payments = relationship(
+        "Payment",
+        back_populates="invoice",
+        cascade="all, delete-orphan",
+        order_by="Payment.created_at",
+    )
+
+    @property
+    def balance_due(self) -> float:
+        return max(self.total - self.amount_paid, 0.0)
+
+    @property
+    def status(self) -> InvoiceStatus:
+        if self.amount_paid <= AMOUNT_EPSILON:
+            return InvoiceStatus.UNPAID
+        if self.amount_paid >= self.total - AMOUNT_EPSILON:
+            return InvoiceStatus.PAID
+        return InvoiceStatus.PARTIAL
 
 
 class InvoiceLine(Base):
@@ -137,3 +188,64 @@ class InvoiceLine(Base):
 
     invoice = relationship("Invoice", back_populates="lines")
     product = relationship("Product")
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_payments_amount_positive"),
+        CheckConstraint(
+            "amount_received IS NULL OR amount_received >= amount",
+            name="ck_payments_received_gte_amount",
+        ),
+        Index("ix_payments_shop_id_created_at", "shop_id", "created_at"),
+        # Index unique partiel (ignore les NULL) : deux soumissions portant la
+        # même clé d'idempotence pour une même boutique ne peuvent pas créer
+        # deux paiements, y compris en cas de course entre deux requêtes.
+        Index(
+            "uq_payments_shop_id_idempotency_key",
+            "shop_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, index=True)
+    # Montant crédité à la facture.
+    amount = Column(Float, nullable=False)
+    # Espèces effectivement remises par le client, si différent de `amount`
+    # (permet de calculer le rendu monnaie sans le compter comme encaissé).
+    amount_received = Column(Float, nullable=True)
+    note = Column(Text, nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    # Annulation "douce" : on garde la ligne pour l'historique de caisse plutôt
+    # que de la supprimer physiquement.
+    voided_at = Column(DateTime, nullable=True)
+    voided_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Nullable en base (paiements jamais annulés) mais rendu obligatoire par le
+    # schéma Pydantic de l'endpoint /void : sert la traçabilité même en
+    # environnement mono-utilisateur.
+    void_reason = Column(Text, nullable=True)
+    # Idempotence : identifiant unique fourni par le client pour un essai
+    # d'encaissement donné (voir PaymentCreate.idempotency_key). Permet de
+    # rejouer une soumission sans créer de doublon, voir create_payment.
+    idempotency_key = Column(String(64), nullable=True)
+
+    shop = relationship("Shop", back_populates="payments")
+    invoice = relationship("Invoice", back_populates="payments")
+    created_by = relationship("User", foreign_keys=[created_by_id])
+    voided_by = relationship("User", foreign_keys=[voided_by_id])
+
+    @property
+    def change(self) -> float | None:
+        if self.amount_received is None:
+            return None
+        return self.amount_received - self.amount
+
+    @property
+    def is_voided(self) -> bool:
+        return self.voided_at is not None

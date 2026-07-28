@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, ConfigDict, Field, field_validator
+from pydantic import BaseModel, EmailStr, ConfigDict, Field, field_validator, model_validator
+
+from app.models.models import InvoiceStatus
 
 
 # ---------- Auth ----------
@@ -319,6 +321,9 @@ class InvoiceOut(BaseModel):
     client_id: Optional[int] = None
     client_name: Optional[str] = None
     total: float
+    amount_paid: float
+    balance_due: float
+    status: InvoiceStatus
     note: Optional[str] = None
     created_at: datetime
     lines: list[InvoiceLineOut] = []
@@ -326,6 +331,78 @@ class InvoiceOut(BaseModel):
 
 class InvoiceListOut(BaseModel):
     items: list[InvoiceOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+# ---------- Paiements / Caisse ----------
+
+class PaymentCreate(BaseModel):
+    amount: float = Field(gt=0)
+    amount_received: Optional[float] = Field(default=None, ge=0)
+    note: Optional[str] = None
+    # Généré côté client (un identifiant stable par tentative d'encaissement,
+    # réutilisé si la requête est renvoyée) : permet à create_payment de
+    # détecter une resoumission (double clic, retry réseau) et de renvoyer le
+    # paiement déjà créé au lieu d'en créer un doublon.
+    idempotency_key: Optional[str] = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def validate_amount_received(self) -> "PaymentCreate":
+        if self.amount_received is not None and self.amount_received < self.amount:
+            raise ValueError("Le montant reçu ne peut pas être inférieur au montant encaissé")
+        return self
+
+
+class PaymentVoidRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+    @field_validator("reason")
+    @classmethod
+    def strip_reason(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            raise ValueError("Le motif d'annulation est requis")
+        return v
+
+
+class PaymentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    invoice_id: int
+    amount: float
+    amount_received: Optional[float] = None
+    change: Optional[float] = None
+    note: Optional[str] = None
+    created_by_id: Optional[int] = None
+    created_at: datetime
+    voided_at: Optional[datetime] = None
+    void_reason: Optional[str] = None
+    is_voided: bool
+
+
+class CaisseSummaryOut(BaseModel):
+    date: str
+    invoices_count: int
+    total_invoiced: float
+    total_collected: float
+    remaining: float
+
+
+class CaisseEntryOut(BaseModel):
+    id: int
+    invoice_id: int
+    invoice_number: str
+    client_name: str
+    amount: float
+    created_at: datetime
+
+
+class CaisseJournalOut(BaseModel):
+    items: list[CaisseEntryOut]
     total: int
     page: int
     page_size: int

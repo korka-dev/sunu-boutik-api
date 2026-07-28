@@ -11,7 +11,7 @@ from app.core.security import hash_password
 from app.db.session import Base, SessionLocal, engine
 from app.models import models  # noqa: F401 ensures models are registered
 from app.models.models import ShopStatus, User, UserRole
-from app.routers import admin, auth, categories, clients, invoices, products
+from app.routers import admin, auth, caisse, categories, clients, invoices, payments, products
 
 app = FastAPI(title="Sunu Boutik API")
 
@@ -52,6 +52,8 @@ app.include_router(categories.router)
 app.include_router(products.router)
 app.include_router(clients.router)
 app.include_router(invoices.router)
+app.include_router(payments.router)
+app.include_router(caisse.router)
 
 
 def _seed_admin():
