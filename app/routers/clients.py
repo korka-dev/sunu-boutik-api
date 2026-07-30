@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,19 @@ def _ensure_unique_phone(phone: str | None, db: Session, current_user: User, exc
         raise HTTPException(
             status_code=409,
             detail="Un client avec ce numéro de téléphone existe déjà dans cette boutique.",
+        )
+
+
+def _ensure_name_available(name: str, db: Session, current_user: User, exclude_client_id: int | None = None) -> None:
+    query = db.query(Client).filter(
+        Client.shop_id == current_user.shop_id, func.lower(Client.name) == name.lower()
+    )
+    if exclude_client_id is not None:
+        query = query.filter(Client.id != exclude_client_id)
+    if query.first():
+        raise HTTPException(
+            status_code=409,
+            detail="Un client avec ce nom existe déjà dans cette boutique.",
         )
 
 
@@ -79,6 +93,7 @@ def create_client(payload: ClientCreate, db: Session = Depends(get_db), current_
     if not name:
         raise HTTPException(status_code=400, detail="Le nom du client est requis")
     _ensure_unique_phone(payload.phone, db, current_user)
+    _ensure_name_available(name, db, current_user)
     data = payload.model_dump()
     data["name"] = name
     _ensure_phone_available(data.get("phone"), db, current_user)
@@ -89,7 +104,7 @@ def create_client(payload: ClientCreate, db: Session = Depends(get_db), current_
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail="Un client avec ce numéro de téléphone existe déjà"
+            status_code=400, detail="Un client avec ce nom ou ce numéro de téléphone existe déjà"
         )
     db.refresh(client)
     return client
@@ -115,6 +130,7 @@ def update_client(client_id: int, payload: ClientUpdate, db: Session = Depends(g
         data["name"] = (data["name"] or "").strip()
         if not data["name"]:
             raise HTTPException(status_code=400, detail="Le nom du client est requis")
+        _ensure_name_available(data["name"], db, current_user, exclude_client_id=client.id)
     if "phone" in data:
         _ensure_phone_available(data["phone"], db, current_user, exclude_client_id=client.id)
     for field, value in data.items():
@@ -124,7 +140,7 @@ def update_client(client_id: int, payload: ClientUpdate, db: Session = Depends(g
     except IntegrityError:
         db.rollback()
         raise HTTPException(
-            status_code=400, detail="Un client avec ce numéro de téléphone existe déjà"
+            status_code=400, detail="Un client avec ce nom ou ce numéro de téléphone existe déjà"
         )
     db.refresh(client)
     return client

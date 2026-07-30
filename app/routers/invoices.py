@@ -47,8 +47,15 @@ def list_invoices(
 
     query = db.query(Invoice).filter(Invoice.shop_id == current_user.shop_id)
     if search:
-        query = query.filter(
-            (Invoice.number.ilike(f"%{search}%")) | (Invoice.client_name.ilike(f"%{search}%"))
+        # Le nom du client n'est stocké dans invoices.client_name que pour les
+        # factures sans client enregistré (saisie libre) : quand la facture est
+        # liée à un Client (client_id renseigné), ce champ est laissé vide (voir
+        # create_invoice/update_invoice), donc la recherche doit aussi taper
+        # dans clients.name via une jointure pour retrouver ces factures-là.
+        query = query.outerjoin(Client, Invoice.client_id == Client.id).filter(
+            (Invoice.number.ilike(f"%{search}%"))
+            | (Invoice.client_name.ilike(f"%{search}%"))
+            | (Client.name.ilike(f"%{search}%"))
         )
     if status_filter:
         try:
