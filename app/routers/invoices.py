@@ -144,10 +144,10 @@ def _apply_lines(
                 product.quantity_secondaire -= line.quantity
             else:
                 product.quantity -= line.quantity
-            # Distingue la forme vendue sur la facture imprimée (ex: "Chocopain
-            # 5kg (Seau)"), car un même article peut apparaître en principale
-            # et en secondaire sur des lignes différentes.
-            product_name = f"{product.name} ({label})"
+            # Distingue la forme vendue sur la facture imprimée (ex: "SEAU
+            # Chocopain 5kg"), car un même article peut apparaître en
+            # principale et en secondaire sur des lignes différentes.
+            product_name = f"{label.upper()} {product.name}"
         else:
             form = None
             default_price = product.unit_price
