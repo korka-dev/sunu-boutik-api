@@ -47,8 +47,13 @@ def list_invoices(
 
     query = db.query(Invoice).filter(Invoice.shop_id == current_user.shop_id)
     if search:
-        query = query.filter(
-            (Invoice.number.ilike(f"%{search}%")) | (Invoice.client_name.ilike(f"%{search}%"))
+        # LEFT JOIN Client pour matcher aussi le nom des clients enregistrés
+        # (Invoice.client_name n'est renseigné que pour les clients "libres",
+        # sans fiche Client — voir create_invoice/update_invoice ci-dessous).
+        query = query.outerjoin(Client, Invoice.client_id == Client.id).filter(
+            (Invoice.number.ilike(f"%{search}%"))
+            | (Invoice.client_name.ilike(f"%{search}%"))
+            | (Client.name.ilike(f"%{search}%"))
         )
     if status_filter:
         try:
