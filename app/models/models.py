@@ -133,6 +133,16 @@ class Client(Base):
     __tablename__ = "clients"
     __table_args__ = (
         UniqueConstraint("shop_id", "phone", name="uq_clients_shop_phone"),
+        # Index unique insensible à la casse : "Jean Diop" et "jean diop" sont
+        # considérés comme le même client dans une boutique donnée. Le vrai
+        # filet de sécurité contre les doublons de nom, la vérification
+        # applicative se trouve dans clients.py (_ensure_name_available).
+        Index(
+            "uq_clients_shop_id_lower_name",
+            "shop_id",
+            text("lower(name)"),
+            unique=True,
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
