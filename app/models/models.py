@@ -54,6 +54,7 @@ class Shop(Base):
     clients = relationship("Client", back_populates="shop", cascade="all, delete-orphan")
     invoices = relationship("Invoice", back_populates="shop", cascade="all, delete-orphan")
     payments = relationship("Payment", back_populates="shop", cascade="all, delete-orphan")
+    transformation_logs = relationship("TransformationLog", back_populates="shop", cascade="all, delete-orphan")
 
 
 class User(Base):
@@ -86,6 +87,20 @@ class Category(Base):
 
 class Product(Base):
     __tablename__ = "products"
+    __table_args__ = (
+        # Filet de sécurité applicatif doublé ici : un article transformable a
+        # forcément une forme secondaire et un taux de conversion positif (la
+        # forme principale réutilise `unit`, déjà non-null). Voir la validation
+        # côté schémas Pydantic dans app/schemas/schemas.py pour le message
+        # d'erreur utilisateur — cette contrainte est le dernier rempart.
+        CheckConstraint(
+            "NOT is_transformable OR ("
+            "unit_secondaire IS NOT NULL AND conversion_ratio > 0 AND unit_price_secondaire >= 0"
+            ")",
+            name="ck_products_transformable_fields",
+        ),
+        CheckConstraint("quantity_secondaire >= 0", name="ck_products_quantity_secondaire_non_negative"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
@@ -97,6 +112,18 @@ class Product(Base):
     unit = Column(String(20), default="unite")
     pack_size = Column(Float, nullable=False, default=1)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+    # ---- Transformation (ex: 1 carton -> 4 seaux) ----
+    # `unit` ci-dessus sert de nom à la forme principale (ex: "carton") quand
+    # is_transformable est vrai ; `quantity` ci-dessus est le stock dans cette
+    # forme principale. Les colonnes suivantes couvrent la forme secondaire.
+    is_transformable = Column(Boolean, nullable=False, default=False, server_default="false")
+    unit_secondaire = Column(String(20), nullable=True)
+    # 1 unité de forme principale (`unit`) = conversion_ratio unité(s) de forme
+    # secondaire (`unit_secondaire`).
+    conversion_ratio = Column(Float, nullable=True)
+    unit_price_secondaire = Column(Float, nullable=True)
+    quantity_secondaire = Column(Float, nullable=False, default=0, server_default="0")
 
     shop = relationship("Shop", back_populates="products")
     category = relationship("Category", back_populates="products")
@@ -177,6 +204,9 @@ class Invoice(Base):
 
 class InvoiceLine(Base):
     __tablename__ = "invoice_lines"
+    __table_args__ = (
+        CheckConstraint("form IN ('principale', 'secondaire')", name="ck_invoice_lines_form"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     invoice_id = Column(Integer, ForeignKey("invoices.id"), nullable=False, index=True)
@@ -185,6 +215,12 @@ class InvoiceLine(Base):
     quantity = Column(Float, nullable=False)
     unit_price = Column(Float, nullable=False)
     line_total = Column(Float, nullable=False)
+    # Forme vendue pour un article transformable ("principale" ou
+    # "secondaire") : détermine quel compteur de stock du Product a été
+    # décrémenté, pour pouvoir le créditer correctement si la ligne est
+    # supprimée/modifiée (voir _apply_lines dans invoices.py). Nul pour un
+    # article non transformable.
+    form = Column(String(20), nullable=True)
 
     invoice = relationship("Invoice", back_populates="lines")
     product = relationship("Product")
@@ -249,3 +285,34 @@ class Payment(Base):
     @property
     def is_voided(self) -> bool:
         return self.voided_at is not None
+
+
+class TransformationDirection(str, enum.Enum):
+    TO_SECONDAIRE = "to_secondaire"
+    TO_PRINCIPALE = "to_principale"
+
+
+class TransformationLog(Base):
+    __tablename__ = "transformation_logs"
+    __table_args__ = (
+        Index("ix_transformation_logs_shop_id_created_at", "shop_id", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
+    # Dénormalisé (comme InvoiceLine.product_name) : l'historique reste lisible
+    # même si l'article est renommé ou supprimé par la suite.
+    product_name = Column(String(200), nullable=False)
+    direction = Column(Enum(TransformationDirection), nullable=False)
+    unit_from = Column(String(20), nullable=False)
+    unit_to = Column(String(20), nullable=False)
+    quantity_from = Column(Float, nullable=False)
+    quantity_to = Column(Float, nullable=False)
+    note = Column(Text, nullable=True)
+    created_by_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    shop = relationship("Shop", back_populates="transformation_logs")
+    product = relationship("Product")
+    created_by = relationship("User")

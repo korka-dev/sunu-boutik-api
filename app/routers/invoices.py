@@ -107,7 +107,10 @@ def _apply_lines(
             # décrément ci-dessous et éviter tout lost update concurrent.
             product = db.query(Product).filter(Product.id == old_line.product_id).with_for_update().first()
             if product:
-                product.quantity += old_line.quantity
+                if old_line.form == "secondaire":
+                    product.quantity_secondaire += old_line.quantity
+                else:
+                    product.quantity += old_line.quantity
             db.delete(old_line)
         db.flush()
 
@@ -127,21 +130,43 @@ def _apply_lines(
             raise HTTPException(status_code=404, detail=f"Article {line.product_id} introuvable")
         if line.quantity <= 0:
             raise HTTPException(status_code=400, detail="La quantité doit être positive")
-        if product.quantity < line.quantity:
-            raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {product.name}")
 
-        product.quantity -= line.quantity
-        unit_price = line.unit_price if line.unit_price is not None else product.unit_price
+        product_name = product.name
+        if product.is_transformable:
+            form = line.form or "principale"
+            if form == "secondaire":
+                available, default_price, label = product.quantity_secondaire, product.unit_price_secondaire, product.unit_secondaire
+            else:
+                available, default_price, label = product.quantity, product.unit_price, product.unit
+            if available < line.quantity:
+                raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {product.name} ({label})")
+            if form == "secondaire":
+                product.quantity_secondaire -= line.quantity
+            else:
+                product.quantity -= line.quantity
+            # Distingue la forme vendue sur la facture imprimée (ex: "Chocopain
+            # 5kg (Seau)"), car un même article peut apparaître en principale
+            # et en secondaire sur des lignes différentes.
+            product_name = f"{product.name} ({label})"
+        else:
+            form = None
+            default_price = product.unit_price
+            if product.quantity < line.quantity:
+                raise HTTPException(status_code=400, detail=f"Stock insuffisant pour {product.name}")
+            product.quantity -= line.quantity
+
+        unit_price = line.unit_price if line.unit_price is not None else default_price
         line_total = unit_price * line.quantity
         total += line_total
 
         db.add(InvoiceLine(
             invoice_id=invoice.id,
             product_id=product.id,
-            product_name=product.name,
+            product_name=product_name,
             quantity=line.quantity,
             unit_price=unit_price,
             line_total=line_total,
+            form=form,
         ))
 
     invoice.total = total

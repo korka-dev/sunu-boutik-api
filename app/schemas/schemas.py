@@ -1,9 +1,9 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, EmailStr, ConfigDict, Field, field_validator, model_validator
 
-from app.models.models import InvoiceStatus
+from app.models.models import InvoiceStatus, TransformationDirection
 
 
 # ---------- Auth ----------
@@ -174,6 +174,13 @@ class ProductCreate(BaseModel):
     quantity: float = Field(default=0, ge=0)
     unit: str = "unite"
     pack_size: float = Field(default=1, ge=1)
+    is_transformable: bool = False
+    # Pertinents uniquement si is_transformable=True : `unit` ci-dessus sert
+    # alors de nom à la forme principale (ex: "carton"). Validation croisée
+    # faite dans le router (comme pour category_id), pas ici.
+    unit_secondaire: Optional[str] = None
+    conversion_ratio: Optional[float] = Field(default=None, gt=0)
+    unit_price_secondaire: Optional[float] = Field(default=None, ge=0)
 
     @field_validator("name")
     @classmethod
@@ -189,6 +196,11 @@ class ProductUpdate(BaseModel):
     quantity: Optional[float] = Field(default=None, ge=0)
     unit: Optional[str] = None
     pack_size: Optional[float] = Field(default=None, ge=1)
+    is_transformable: Optional[bool] = None
+    unit_secondaire: Optional[str] = None
+    conversion_ratio: Optional[float] = Field(default=None, gt=0)
+    unit_price_secondaire: Optional[float] = Field(default=None, ge=0)
+    quantity_secondaire: Optional[float] = Field(default=None, ge=0)
 
     @field_validator("name")
     @classmethod
@@ -208,6 +220,11 @@ class ProductOut(BaseModel):
     quantity: float
     unit: str
     pack_size: float
+    is_transformable: bool
+    unit_secondaire: Optional[str] = None
+    conversion_ratio: Optional[float] = None
+    unit_price_secondaire: Optional[float] = None
+    quantity_secondaire: float
     created_at: datetime
 
 
@@ -286,6 +303,9 @@ class InvoiceLineCreate(BaseModel):
     product_id: int
     quantity: float
     unit_price: Optional[float] = Field(default=None, ge=0)
+    # Forme vendue pour un article transformable ("principale" ou
+    # "secondaire") ; ignoré pour un article non transformable.
+    form: Optional[Literal["principale", "secondaire"]] = None
 
 
 class InvoiceCreate(BaseModel):
@@ -311,6 +331,7 @@ class InvoiceLineOut(BaseModel):
     quantity: float
     unit_price: float
     line_total: float
+    form: Optional[str] = None
 
 
 class InvoiceOut(BaseModel):
@@ -403,6 +424,46 @@ class CaisseEntryOut(BaseModel):
 
 class CaisseJournalOut(BaseModel):
     items: list[CaisseEntryOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+# ---------- Transformations ----------
+
+class TransformationExecuteRequest(BaseModel):
+    product_id: int
+    direction: TransformationDirection
+    # Quantité exprimée dans la forme de départ (celle qu'on consomme).
+    quantity: float = Field(gt=0)
+    note: Optional[str] = None
+
+
+class TransformationLogOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    product_id: int
+    product_name: str
+    direction: TransformationDirection
+    unit_from: str
+    unit_to: str
+    quantity_from: float
+    quantity_to: float
+    note: Optional[str] = None
+    created_by_id: Optional[int] = None
+    created_by_name: Optional[str] = None
+    created_at: datetime
+
+
+class TransformationResultOut(BaseModel):
+    log: TransformationLogOut
+    product: ProductOut
+
+
+class TransformationLogListOut(BaseModel):
+    items: list[TransformationLogOut]
     total: int
     page: int
     page_size: int
