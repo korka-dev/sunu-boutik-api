@@ -9,9 +9,16 @@ from app.core.config import settings
 from app.core.limiter import limiter
 from app.core.security import hash_password
 from app.db.session import Base, SessionLocal, engine
-from app.models import models  # noqa: F401 ensures models are registered
-from app.models.models import ShopStatus, User, UserRole
-from app.routers import admin, auth, caisse, categories, clients, invoices, payments, products, transformations
+from app.modules.admin.admin_route import router as admin_router
+from app.modules.billing.billing_route import router as billing_router
+from app.modules.cashier.cashier_route import router as cashier_router
+from app.modules.categories.categories_route import router as categories_router
+from app.modules.customers.customers_route import router as customers_router
+from app.modules.identity.identity_model import User, UserRole
+from app.modules.identity.identity_route import router as identity_router
+from app.modules.payments.payments_route import router as payments_router
+from app.modules.products.products_route import router as products_router
+from app.modules.transformations.transformations_route import router as transformations_router
 
 app = FastAPI(title="Sunu Boutik API")
 
@@ -46,15 +53,15 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-app.include_router(auth.router)
-app.include_router(admin.router)
-app.include_router(categories.router)
-app.include_router(products.router)
-app.include_router(clients.router)
-app.include_router(invoices.router)
-app.include_router(payments.router)
-app.include_router(caisse.router)
-app.include_router(transformations.router)
+app.include_router(identity_router)
+app.include_router(admin_router)
+app.include_router(categories_router)
+app.include_router(products_router)
+app.include_router(customers_router)
+app.include_router(billing_router)
+app.include_router(payments_router)
+app.include_router(cashier_router)
+app.include_router(transformations_router)
 
 
 def _seed_admin():
