@@ -42,6 +42,7 @@ class Shop(Base):
     invoices = relationship("Invoice", back_populates="shop", cascade="all, delete-orphan")
     payments = relationship("Payment", back_populates="shop", cascade="all, delete-orphan")
     transformation_logs = relationship("TransformationLog", back_populates="shop", cascade="all, delete-orphan")
+    notes = relationship("Note", back_populates="shop", cascade="all, delete-orphan")
 
 
 class User(Base):
