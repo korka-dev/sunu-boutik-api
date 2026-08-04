@@ -6,8 +6,8 @@ from sqlalchemy.orm import relationship
 from app.db.session import Base
 
 
-class Note(Base):
-    __tablename__ = "notes"
+class BonClient(Base):
+    __tablename__ = "bon_clients"
 
     id = Column(Integer, primary_key=True, index=True)
     shop_id = Column(Integer, ForeignKey("shops.id"), nullable=False, index=True)
@@ -16,4 +16,4 @@ class Note(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-    shop = relationship("Shop", back_populates="notes")
+    shop = relationship("Shop", back_populates="bon_clients")

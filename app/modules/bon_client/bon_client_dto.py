@@ -10,7 +10,7 @@ def _normalize_text(value: Optional[str]) -> Optional[str]:
     return value.strip()
 
 
-class NoteCreate(BaseModel):
+class BonClientCreate(BaseModel):
     title: str
     content: str
 
@@ -25,7 +25,7 @@ class NoteCreate(BaseModel):
         return _normalize_text(v) or ""
 
 
-class NoteUpdate(BaseModel):
+class BonClientUpdate(BaseModel):
     title: Optional[str] = None
     content: Optional[str] = None
 
@@ -40,7 +40,7 @@ class NoteUpdate(BaseModel):
         return _normalize_text(v)
 
 
-class NoteOut(BaseModel):
+class BonClientOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -50,8 +50,8 @@ class NoteOut(BaseModel):
     updated_at: datetime
 
 
-class NoteListOut(BaseModel):
-    items: list[NoteOut]
+class BonClientListOut(BaseModel):
+    items: list[BonClientOut]
     total: int
     page: int
     page_size: int
